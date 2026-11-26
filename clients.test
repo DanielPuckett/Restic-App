@@ -1,4 +1,4 @@
 TEST
 bu_test
-ssh -i /home/user/.ssh/id_root_rsa root@nas
+ssh -i /path/to/key user@host
 /home/user/restic_tui/repo

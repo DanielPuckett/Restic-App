@@ -497,7 +497,7 @@ def run_include(inc: dict, now: datetime, dry_run: bool, retention_days: int) ->
         if expect_count and len(results) < expect_count:
             status = FAIL
             lines.append(f"  FAIL only {len(results)} of {expect_count} runs reported a result; "
-                         f"{expect_count - len(results)} died before finishing (SSH, tunnel, crash?)")
+                         f"{expect_count - len(results)} died before finishing (lost connection or crash?)")
         elif not results:
             status = _worst(status, WARN)
             lines.append(f"  WARN no line matches {inc['expect_pattern']!r}")

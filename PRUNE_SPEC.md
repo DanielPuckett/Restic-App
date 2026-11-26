@@ -123,7 +123,7 @@ report_includes:
 - **truncate**: after the include is read, the next run starts with an empty file. This is done by renaming the file to `<name>.YYYYMMDD-HHMMSS` before reading it, not by truncating in place, so lines appended during the prune run are not lost. A new `>>` creates a fresh file. Renamed copies are deleted after 30 days.
 - **fail_pattern**: any matching line counts as FAIL in the report header.
 - **expect_pattern**: marks one result line per run. The matching lines are listed under the include's summary. If the file has content but no line matches, it counts as WARN.
-- **expect_count**: the number of runs expected per report. Fewer result lines count as **FAIL**, because a run that died before finishing (SSH, tunnel or crash) prints no `RESULT` line and its DB was not verified. Counting only `RESULT FAIL` would miss that. More lines than expected (an extra manual run) is a note, not a failure.
+- **expect_count**: the number of runs expected per report. Fewer result lines count as **FAIL**, because a run that died before finishing (lost connection or crash) prints no `RESULT` line and its DB was not verified. Counting only `RESULT FAIL` would miss that. More lines than expected (an extra manual run) is a note, not a failure.
 - **count_patterns**: label → pattern, tallied in the summary, for example `PASS 3 / SKIP 1 / FAIL 0 / results 4 of 4`.
 - A missing or empty file is reported as "nothing new", not as a failure (for example, weekly drills).
 - `--dry-run` reads includes but does not rotate them.
@@ -142,7 +142,7 @@ The NAS keeps the Corso (Microsoft 365) repo at `/mnt/corso/repo`. Until 2026-11
 
 ### Design
 
-- The NAS backs up `/mnt/corso` with restic, straight to a separate restic repo on the backup server, `/mnt/BACKUPS/secure/bu_nas/repo-corso`, through the same reverse tunnel as its other backups. It is a separate repo because it has its own retention policy. `/mnt/corso` is excluded from the NAS's main backup by a `_NO_BACKUP_` marker.
+- The NAS backs up `/mnt/corso` with restic, straight to a separate restic repo on the backup server (`repo-corso`, beside the NAS's main `repo`), the same way it sends its other backups. It is a separate repo because it has its own retention policy. `/mnt/corso` is excluded from the NAS's main backup by a `_NO_BACKUP_` marker.
 - It runs in the NAS step of the 2 AM job, right after the main `/mnt` backup. Corso writes at :30 past 00, 06, 12 and 18 (Sunday maintenance runs inside the 06:30 job and takes under 30 min), so the repo is idle at 2 AM.
 - Corso stores data in files named by their content and never modifies a file once written; files are only added or deleted. So each nightly restic snapshot stores only the files Corso created since the night before, and deleted files remain in older restic snapshots until they age out. The data is already compressed and encrypted by Corso, so restic's stored size is about the same as the data added (first run: 66.36 GiB added, 66.35 GiB stored).
 - Worst case within the window is the current repo plus everything maintenance rewrote. A normal weekly pass rewrites little; the large rewrite in November (72 → 79 GiB on pass 1) followed deleting 10,283 snapshots at once.
@@ -168,18 +168,18 @@ The history only helps if damage is noticed inside the window. The Corso prune j
 
 ### Setup (done 2026-11-26)
 
-1. On the backup server, per the backup build sheet: `restic init -r /mnt/BACKUPS/secure/bu_nas/repo-corso` (same password as the other repos), then `chown -R bu_nas:sftprestrict` it.
-2. First backup by hand from the NAS, outside the 2 AM window (66 GiB took 47 min):
-   `restic -o sftp.command="ssh -p 8000 bu_nas@127.0.0.1 -s sftp" -r sftp:any_value@any_value:/repo-corso backup /mnt/corso`
+1. On the backup server, per the backup build sheet: `restic init` the new `repo-corso` folder beside the NAS's main repo (same password as the other repos), owned by the NAS's backup account like its other repos.
+2. First backup by hand from the NAS, outside the 2 AM window (66 GiB took 47 min), using the same repository connection as the NAS's main backup with `repo-corso` as the repo:
+   `restic -r <the NAS's usual repository URL, ending in /repo-corso> backup /mnt/corso`
 3. The same command added to the NAS's backup script after the `/mnt` backup; the password comes from the script's environment like the other steps. The nightly Corso rsync to the backup server was turned off.
-4. The NAS's clients-file entry points at the parent `/mnt/BACKUPS/secure/bu_nas`, so discovery finds both `repo` and `repo-corso`.
+4. The NAS's clients-file entry points at the parent folder that holds both repos, so discovery finds `repo` and `repo-corso`.
 5. `corso_repo` policy added to `config.yaml`. Dry run showed `NAS / corso`: `/mnt/corso [corso_repo]`, 1 snapshot, check ok.
 
 ### Pending
 
-- The old rsync copy on the backup server (`/mnt/BACKUPS/secure/bu_nas/corso/`) is frozen at its last rsync and is no longer updated. Remove it after a couple of nightly `repo-corso` snapshots have run cleanly (around 2026-11-28). The mirror's `rsync --delete` then removes the mirror's copy too.
+- The old rsync copy on the backup server (the `corso/` folder beside `repo-corso`; not `repo-corso` itself) is frozen at its last rsync and is no longer updated. Remove it after a couple of nightly `repo-corso` snapshots have run cleanly (around 2026-11-28). The mirror's `rsync --delete` then removes the mirror's copy too.
 - Choose the final retention window after about a month of growth readings.
-- Restoring the Corso repo also needs the Corso passphrase, which lives in the stub scripts under the NAS's `/mnt/corso_tui/scripts/`; that folder must stay in the NAS's main `/mnt` backup.
+- Restoring the Corso repo also needs the Corso passphrase, which is kept outside the repo (see corso-tui); wherever it lives must stay in the NAS's main backup.
 
 ## Deployment
 

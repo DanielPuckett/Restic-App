@@ -322,7 +322,7 @@ def check_sshfs_installed() -> bool:
 
 def parse_ssh_string(ssh_cmd: str) -> tuple[str | None, str | None, str | None]:
     """Extract user@host, identity file, and port from SSH connect string.
-    Strips -R reverse tunnel args. Returns (user@host, identity_file, port)."""
+    Uses only -p and -i; other options (and their values) are ignored. Returns (user@host, identity_file, port)."""
     parts = ssh_cmd.split()
     user_host = None
     identity_file = None
@@ -339,7 +339,7 @@ def parse_ssh_string(ssh_cmd: str) -> tuple[str | None, str | None, str | None]:
             i += 1
             continue
         if p == "-R":
-            skip_next = True  # skip the tunnel spec
+            skip_next = True  # skip the option value
             i += 1
             continue
         if p == "-p":

@@ -339,7 +339,7 @@ for d in ("repo", "repo-pg-ast"):
     os.makedirs(os.path.join(mroot, d, "keys"))
     open(os.path.join(mroot, d, "config"), "w").close()
 clients = os.path.join(tmp, "clients")
-open(clients, "w").write(f"WEB3\nbu_web3\nssh root@web3\n{mroot}\n")
+open(clients, "w").write(f"WEB3\nbu_web3\nssh user@client3\n{mroot}\n")
 cfgf = os.path.join(tmp, "config.yaml")
 open(cfgf, "w").write("")  # filled below without yaml dependency
 
@@ -387,7 +387,7 @@ for (lvl, name, path, why), want in cases:
     got = pj.summary_line(lvl, name, path, why)
     check(got == want and len(got) <= 45, f"summary: {got!r}")
 check(pj.short_tally("PASS 3 / SKIP 1 / FAIL 0 / results 4 of 4") == "PASS 3, SKIP 1, FAIL 0, 4/4", "summary: drill tally compacted")
-check(pj.short_reason("only 2 of 4 runs reported a result; 2 died before finishing (SSH, tunnel, crash?)") == "2 of 4 runs finished",
+check(pj.short_reason("only 2 of 4 runs reported a result; 2 died before finishing (lost connection or crash?)") == "2 of 4 runs finished",
       "summary: drill shortfall shortened")
 check(len(pj.short_reason("some brand new message nobody planned for at all, quite long")) == 40, "summary: unknown reasons truncated to 40")
 

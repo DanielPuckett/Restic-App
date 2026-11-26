@@ -14,7 +14,7 @@ A terminal UI for managing [Restic](https://restic.net/) backup snapshots across
 
 ## Architecture
 
-The TUI runs on the backup server with direct filesystem access to all restic repositories. No tunnels needed for browse/list/delete/prune. For push-to-client restores, it uses SSHFS to mount the target machine's filesystem.
+The TUI runs on the backup server with direct filesystem access to all restic repositories. No network access needed for browse/list/delete/prune. For push-to-client restores, it uses SSHFS to mount the target machine's filesystem.
 
 ```
 ┌──────────────────────────────────────────────┐
@@ -28,7 +28,7 @@ The TUI runs on the backup server with direct filesystem access to all restic re
         │               │              │
    Repo volumes    SSH keys (ro)   SSHFS to clients
         │                              │
-   /mnt/BACKUPS/secure/           root@<machine>:/mnt/restic.restore
+   /mnt/BACKUPS/<area>/           user@<machine>:/mnt/restic.restore
 ```
 
 ## Requirements
@@ -92,15 +92,15 @@ delete_batch_size: 50
 Four lines per machine, blank line separator:
 
 ```
-WEB
-bu_webserver1
-ssh -R 8000:127.0.0.1:22 -p 8022 -i /path/to/key root@gateway
-/mnt/BACKUPS/secure/bu_webserver1/repo
+CLIENT1
+bu_client1
+ssh -i /path/to/key user@client1.example
+/mnt/BACKUPS/<area>/bu_client1/repo
 
-NAS
-bu_nas
-ssh -R 8000:127.0.0.1:22 -i /path/to/key root@nas
-/mnt/BACKUPS/secure/bu_nas/repo
+CLIENT2
+bu_client2
+ssh -p 2222 -i /path/to/key user@client2.example
+/mnt/BACKUPS/<area>/bu_client2/repo
 ```
 
 Fields: friendly name, backup username, SSH connect command, repo path.
@@ -108,15 +108,15 @@ Fields: friendly name, backup username, SSH connect command, repo path.
 The repo path can be either a repo itself or a **parent folder holding several repos**. If the path contains `config` and `keys/` it is used as the repo. Otherwise each immediate subfolder with `config` and `keys/` is offered in a Repo dropdown (hidden when only one is found). Other folders are ignored. The label is the folder name with a `repo-` prefix removed (`repo-pg-app` shows as `pg-app`), and a folder named `repo` is the default.
 
 ```
-WEB3
-bu_web3
-ssh -R 8000:127.0.0.1:22 -i /path/to/key root@web3
-/mnt/BACKUPS/secure/bu_web3
+CLIENT3
+bu_client3
+ssh -i /path/to/key user@client3.example
+/mnt/BACKUPS/<area>/bu_client3
 ```
 
 Repos are rescanned each time a machine is selected, so a new repo appears without a restart. All repos currently share the one `restic_password`.
 
-The SSH connect command is used for push-to-client restores (reverse tunnel flags are automatically stripped for SSHFS).
+The SSH connect command is used for push-to-client restores. Only its user, host, port (`-p`) and key (`-i`) are used for the SSHFS mount; other options are ignored.
 
 ## Docker Mounts
 
