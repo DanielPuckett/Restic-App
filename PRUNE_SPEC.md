@@ -134,6 +134,53 @@ report_includes:
 
 **Scheduling**: `prune` takes an exclusive repo lock and the drill's `restic restore` takes a shared one. Do not schedule drills to overlap the 6 AM prune.
 
+## Corso repo history
+
+### Why
+
+The NAS keeps the Corso (Microsoft 365) repo at `/mnt/corso/repo`. Until 2026-11-26 it was copied to the backup server and the mirror by nightly `rsync --delete`. That protects against losing a machine or a disk, but any damage to the repo itself (a bad delete, a Corso or maintenance bug, an `rm` in the wrong folder, ransomware on the NAS) reached every copy within a day. Problems on the Microsoft 365 side are not the risk: missing mail just means newer Corso snapshots don't have it, and older ones still do. What was missing was history of the repo.
+
+### Design
+
+- The NAS backs up `/mnt/corso` with restic, straight to a separate restic repo on the backup server, `/mnt/BACKUPS/secure/bu_nas/repo-corso`, through the same reverse tunnel as its other backups. It is a separate repo because it has its own retention policy. `/mnt/corso` is excluded from the NAS's main backup by a `_NO_BACKUP_` marker.
+- It runs in the NAS step of the 2 AM job, right after the main `/mnt` backup. Corso writes at :30 past 00, 06, 12 and 18 (Sunday maintenance runs inside the 06:30 job and takes under 30 min), so the repo is idle at 2 AM.
+- Corso stores data in files named by their content and never modifies a file once written; files are only added or deleted. So each nightly restic snapshot stores only the files Corso created since the night before, and deleted files remain in older restic snapshots until they age out. The data is already compressed and encrypted by Corso, so restic's stored size is about the same as the data added (first run: 66.36 GiB added, 66.35 GiB stored).
+- Worst case within the window is the current repo plus everything maintenance rewrote. A normal weekly pass rewrites little; the large rewrite in November (72 → 79 GiB on pass 1) followed deleting 10,283 snapshots at once.
+- The mirror's `rsync --delete` of `/mnt/BACKUPS` carries `repo-corso`, so the mirror holds the history too.
+
+### Retention
+
+The `corso_repo` policy keeps every nightly snapshot for 30 days and nothing older, plus the usual floor of the newest 3:
+
+```yaml
+    - name: corso_repo
+      match: [/mnt/corso]
+      keep_all_within: 30d
+      max_age: 30d
+      fresh_within: 26h
+```
+
+`match` is the path recorded in the snapshot (`/mnt/corso`), compared as a whole string, so it never overlaps the `files` policy's `/mnt`. 30 days is a starting point: the final window comes from observed growth (`du -sh` of `repo-corso`, every few days for the first month) weighed against a longer restore window.
+
+The daily prune job covers it like any other repo: freshness (26h), `restic check`, deletion cap, retention and the report section `NAS / corso`. It has no canary: restic can't see inside Corso's files. The Microsoft 365 side has its own canary in the Corso prune job (a laptop cron writes `.backup_canary` to OneDrive at :15 past 00, 06, 12 and 18; the check looks it up in the newest Corso OneDrive snapshot).
+
+The history only helps if damage is noticed inside the window. The Corso prune job catches a repo that can't be listed, failing backups and mass deletes (deletion cap); nothing yet reads stored data back. A weekly test export of a known file and email from the latest Corso snapshot would close that gap.
+
+### Setup (done 2026-11-26)
+
+1. On the backup server, per the backup build sheet: `restic init -r /mnt/BACKUPS/secure/bu_nas/repo-corso` (same password as the other repos), then `chown -R bu_nas:sftprestrict` it.
+2. First backup by hand from the NAS, outside the 2 AM window (66 GiB took 47 min):
+   `restic -o sftp.command="ssh -p 8000 bu_nas@127.0.0.1 -s sftp" -r sftp:any_value@any_value:/repo-corso backup /mnt/corso`
+3. The same command added to the NAS's backup script after the `/mnt` backup; the password comes from the script's environment like the other steps. The nightly Corso rsync to the backup server was turned off.
+4. The NAS's clients-file entry points at the parent `/mnt/BACKUPS/secure/bu_nas`, so discovery finds both `repo` and `repo-corso`.
+5. `corso_repo` policy added to `config.yaml`. Dry run showed `NAS / corso`: `/mnt/corso [corso_repo]`, 1 snapshot, check ok.
+
+### Pending
+
+- The old rsync copy on the backup server (`/mnt/BACKUPS/secure/bu_nas/corso/`) is frozen at its last rsync and is no longer updated. Remove it after a couple of nightly `repo-corso` snapshots have run cleanly (around 2026-11-28). The mirror's `rsync --delete` then removes the mirror's copy too.
+- Choose the final retention window after about a month of growth readings.
+- Restoring the Corso repo also needs the Corso passphrase, which lives in the stub scripts under the NAS's `/mnt/corso_tui/scripts/`; that folder must stay in the NAS's main `/mnt` backup.
+
 ## Deployment
 
 - Add `prune_job.py` to the `COPY` line in `Dockerfile`.

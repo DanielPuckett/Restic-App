@@ -55,6 +55,14 @@ prune:
       fresh_within: 2h
       expect_tag: pg-wal
 
+    # 30-day history of the NAS's Corso (Microsoft 365) repo, in its own restic repo
+    # (repo-corso beside the NAS's main repo). See PRUNE_SPEC.md, "Corso repo history".
+    - name: corso_repo
+      match: [/mnt/corso]
+      keep_all_within: 30d         # every nightly snapshot for 30 days
+      max_age: 30d                 # nothing older
+      fresh_within: 26h
+
   report_includes:
     - title: DB restore drills
       path: /mnt/restic_tui/drills/db_tests.log
