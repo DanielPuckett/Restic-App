@@ -158,11 +158,14 @@ The `corso_repo` policy keeps every nightly snapshot for 30 days and nothing old
       keep_all_within: 30d
       max_age: 30d
       fresh_within: 26h
+      canary:
+        file: .backup_canary
+        max_lag: 15m
 ```
 
 `match` is the path recorded in the snapshot (`/mnt/corso`), compared as a whole string, so it never overlaps the `files` policy's `/mnt`. 30 days is a starting point: the final window comes from observed growth (`du -sh` of `repo-corso`, every few days for the first month) weighed against a longer restore window.
 
-The daily prune job covers it like any other repo: freshness (26h), `restic check`, deletion cap, retention and the report section `NAS / corso`. It has no canary: restic can't see inside Corso's files. The Microsoft 365 side has its own canary in the Corso prune job (a laptop cron writes `.backup_canary` to OneDrive at :15 past 00, 06, 12 and 18; the check looks it up in the newest Corso OneDrive snapshot).
+The daily prune job covers it like any other repo: freshness (26h), `restic check`, deletion cap, retention and the report section `NAS / corso`. The NAS's backup script writes `/mnt/corso/.backup_canary` (beside `repo/`, not inside it) just before the snapshot, so the canary check proves the nightly snapshot captured fresh content from `/mnt/corso`. It says nothing about the Corso data inside, which restic can't read. The Microsoft 365 side has its own canary in the Corso prune job (a laptop cron writes `.backup_canary` to OneDrive at :15 past 00, 06, 12 and 18; the check looks it up in the newest Corso OneDrive snapshot).
 
 The history only helps if damage is noticed inside the window. The Corso prune job catches a repo that can't be listed, failing backups and mass deletes (deletion cap); nothing yet reads stored data back. A weekly test export of a known file and email from the latest Corso snapshot would close that gap.
 
@@ -174,10 +177,11 @@ The history only helps if damage is noticed inside the window. The Corso prune j
 3. The same command added to the NAS's backup script after the `/mnt` backup; the password comes from the script's environment like the other steps. The nightly Corso rsync to the backup server was turned off.
 4. The NAS's clients-file entry points at the parent folder that holds both repos, so discovery finds `repo` and `repo-corso`.
 5. `corso_repo` policy added to `config.yaml`. Dry run showed `NAS / corso`: `/mnt/corso [corso_repo]`, 1 snapshot, check ok.
+6. Canary added: the NAS's backup script writes `/mnt/corso/.backup_canary`, and the policy has a `canary:` entry.
 
 ### Pending
 
-- The old rsync copy on the backup server (the `corso/` folder beside `repo-corso`; not `repo-corso` itself) is frozen at its last rsync and is no longer updated. Remove it after a couple of nightly `repo-corso` snapshots have run cleanly (around 2026-11-28). The mirror's `rsync --delete` then removes the mirror's copy too.
+- Done 2026-11-29: the old rsync copy on the backup server (the `corso/` folder beside `repo-corso`) was removed after four clean nightly `repo-corso` snapshots; the mirror's `rsync --delete` removes its copy at the next sync.
 - Choose the final retention window after about a month of growth readings.
 - Restoring the Corso repo also needs the Corso passphrase, which is kept outside the repo (see corso-tui); wherever it lives must stay in the NAS's main backup.
 

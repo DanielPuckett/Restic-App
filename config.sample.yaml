@@ -62,6 +62,9 @@ prune:
       keep_all_within: 30d         # every nightly snapshot for 30 days
       max_age: 30d                 # nothing older
       fresh_within: 26h
+      canary:                      # the backup script writes /mnt/corso/.backup_canary before the snapshot
+        file: .backup_canary
+        max_lag: 15m
 
   report_includes:
     - title: DB restore drills
