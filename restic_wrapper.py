@@ -183,9 +183,11 @@ def check(repo_path: str, password: str) -> tuple[bool, str]:
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
-def dump_file(repo_path: str, password: str, snapshot_id: str, path: str) -> tuple[bool, str]:
-    """Read one file from a snapshot to memory ('restic dump'). Returns (ok, contents or error)."""
-    r = _run(repo_path, password, ["dump", snapshot_id, path], timeout=120)
+def dump_file(repo_path: str, password: str, snapshot_id: str, path: str, no_lock: bool = False) -> tuple[bool, str]:
+    """Read one file from a snapshot to memory ('restic dump'). Returns (ok, contents or error).
+    no_lock: read without creating a lock file (for frequent interactive lookups)."""
+    args = ["dump", *(["--no-lock"] if no_lock else []), snapshot_id, path]
+    r = _run(repo_path, password, args, timeout=120)
     if r.returncode != 0:
         return False, (r.stderr or r.stdout).strip()
     return True, r.stdout
@@ -273,9 +275,10 @@ def prune(repo_path: str, password: str) -> str:
     return r.stdout or "Prune completed."
 
 
-def stats(repo_path: str, password: str) -> dict:
-    """Get repo stats."""
-    r = _run(repo_path, password, ["stats"], json_output=True)
+def stats(repo_path: str, password: str, mode: str = "restore-size") -> dict:
+    """Get repo stats. mode 'restore-size' (restic's default) sums every snapshot's full size;
+    'raw-data' is what is actually stored in the repo."""
+    r = _run(repo_path, password, ["stats", "--mode", mode], json_output=True)
     if r.returncode != 0:
         return {}
     try:

@@ -142,8 +142,10 @@ Container runs as root (required for accessing repos owned by different `bu_*` u
 | `d` | Forget marked snapshots (with confirmation) |
 | `p` | Prune repo (with confirmation) |
 | `b` | Browse snapshot contents |
-| `i` | Show repo stats |
+| `i` | Show repo stats: stored on disk, and the total of all snapshots |
 | `q` | Quit |
+
+**Canary column.** When a row is highlighted (on load, click, or up/down), the TUI reads that snapshot's `.backup_canary` with `restic dump --no-lock` and shows how long before the snapshot it was written: `0.1m`, `Stale 24.0h`, `Missing`, `Bad` (wrong path or unreadable), `1.0m Host?` (host differs), or `–` for paths with no canary configured. The full line is in the status bar. Rules and settings come from the `canary:` entry of the matching policy in the `prune:` config, so the TUI agrees with the morning report. While a lookup runs, row changes are ignored; results are cached until the TUI exits; moving down with `m` skips the lookup. A lookup takes from under a second on a small repo to a little longer on a large one.
 
 ### Browse screen
 

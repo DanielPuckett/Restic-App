@@ -14,6 +14,7 @@ from textual.widgets import (
 )
 
 import restic_wrapper as restic
+import prune_job
 
 CONFIG_PATH = Path("/mnt/restic_tui/config.yaml")
 
@@ -435,6 +436,12 @@ class ResticApp(App):
         self.current_machine: restic.Machine | None = None
         self.current_repo_path: str = ""
         self.current_repo_label: str = ""
+        # Canary lookup on row highlight: results cached per (repo, snapshot id); while a lookup
+        # runs, row changes are undone; a move caused by marking skips the lookup.
+        self.prune_cfg = prune_job.load_prune_config(self.cfg)
+        self._canary_cache: dict[tuple[str, str], tuple[str, str]] = {}
+        self._canary_busy_row: int | None = None
+        self._skip_canary_once = False
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -457,6 +464,7 @@ class ResticApp(App):
         table.add_column("✓", key="mark", width=3)
         table.add_column("ID", key="id")
         table.add_column("Time", key="time")
+        table.add_column("Canary", key="canary", width=11)  # fits "Stale 24.0h"
         table.add_column("Hostname", key="hostname")
         table.add_column("Paths", key="paths")
         self.query_one("#repo-select", Select).display = False
@@ -576,17 +584,22 @@ class ResticApp(App):
         table.add_column("✓", key="mark", width=3)
         table.add_column("ID", key="id")
         table.add_column("Time", key="time")
+        table.add_column("Canary", key="canary", width=11)  # fits "Stale 24.0h"
         table.add_column("Hostname", key="hostname")
         table.add_column("Paths", key="paths")
         for s in self.snapshots:
             mark = "✓" if s.short_id in self.marked else ""
+            cached = self._canary_cache.get((self.current_repo_path, s.id))
             table.add_row(
                 mark, s.short_id,
                 s.time.strftime("%Y-%m-%d %H:%M"),
+                cached[0] if cached else "",
                 s.hostname,
                 ", ".join(s.paths),
                 key=s.short_id,
             )
+        if self.snapshots:
+            self._start_canary(0)
 
     def action_toggle_mark(self) -> None:
         table = self.query_one("#snapshot-table", DataTable)
@@ -600,9 +613,72 @@ class ResticApp(App):
         else:
             self.marked.add(sid)
             table.update_cell(row_key, "mark", "✓")
-        if table.cursor_coordinate.row < table.row_count - 1:
+        if self._canary_busy_row is None and table.cursor_coordinate.row < table.row_count - 1:
+            self._skip_canary_once = True
             table.move_cursor(row=table.cursor_coordinate.row + 1)
         self._status(f"{len(self.marked)} snapshots marked.")
+
+    # ── Canary lookup on the highlighted row ─────────────────────────────────
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.data_table.id != "snapshot-table":
+            return
+        if self._canary_busy_row is not None:
+            if event.cursor_row != self._canary_busy_row:
+                event.data_table.move_cursor(row=self._canary_busy_row)  # navigation frozen: undo the move
+            return
+        if self._skip_canary_once:
+            self._skip_canary_once = False
+            return
+        self._start_canary(event.cursor_row)
+
+    def _start_canary(self, row: int) -> None:
+        if self._canary_busy_row is not None or not (0 <= row < len(self.snapshots)):
+            return
+        table = self.query_one("#snapshot-table", DataTable)
+        try:
+            sid = table.coordinate_to_cell_key((row, 0))[0].value
+        except Exception:
+            return
+        snap = next((s for s in self.snapshots if s.short_id == sid), None)
+        if snap is None:
+            return
+        key = (self.current_repo_path, snap.id)
+        if key in self._canary_cache:
+            self._show_canary(snap, *self._canary_cache[key])
+            return
+        can = prune_job.canary_for_path(snap.paths[0], self.prune_cfg) if len(snap.paths) == 1 else None
+        if not can:
+            self._canary_cache[key] = ("–", "no canary configured for this path")
+            self._show_canary(snap, *self._canary_cache[key])
+            return
+        self._canary_busy_row = row
+        self._status(f"⏳ reading canary for {snap.short_id}…")
+        self.run_worker(self._lookup_canary(snap, can, key))
+
+    async def _lookup_canary(self, snap, can: dict, key: tuple[str, str]) -> None:
+        try:
+            path = snap.paths[0]
+            fpath = path.rstrip("/") + "/" + can.get("file", ".backup_canary")
+            ok, out = await asyncio.to_thread(
+                restic.dump_file, key[0], self.cfg.get("restic_password", ""), snap.id, fpath, True)
+            result = prune_job.canary_display(ok, out, snap, path, can)
+            self._canary_cache[key] = result
+            if key[0] == self.current_repo_path:
+                self._show_canary(snap, *result)
+        except Exception as e:
+            self._status(f"canary lookup failed: {e}")
+        finally:
+            self._canary_busy_row = None
+            if key[0] != self.current_repo_path:  # repo changed mid-lookup: check the new list's highlighted row
+                self._start_canary(self.query_one("#snapshot-table", DataTable).cursor_coordinate.row)
+
+    def _show_canary(self, snap, cell: str, line: str) -> None:
+        try:
+            self.query_one("#snapshot-table", DataTable).update_cell(snap.short_id, "canary", cell)
+        except Exception:
+            pass  # row no longer in the table (reloaded or filtered)
+        self._status(f"{snap.short_id} {snap.paths[0] if snap.paths else ''}: {line}")
 
     def action_mark_all_visible(self) -> None:
         table = self.query_one("#snapshot-table", DataTable)
@@ -683,12 +759,21 @@ class ResticApp(App):
     async def _do_stats(self) -> None:
         password = self.cfg.get("restic_password", "")
         self._status(f"⏳ Getting stats for {self._repo_name()}...")
-        st = await asyncio.to_thread(restic.stats, self.current_repo_path, password)
-        if st:
-            size = restic.format_size(st.get("total_size", 0))
-            files = st.get("total_file_count", 0)
-            snaps = st.get("snapshots_count", 0)
-            text = f"Repository: {self._repo_name()}\nPath: {self.current_repo_path}\n\nTotal size: {size}\nTotal files: {files}\nSnapshots: {snaps}"
+        raw = await asyncio.to_thread(restic.stats, self.current_repo_path, password, "raw-data")
+        st = await asyncio.to_thread(restic.stats, self.current_repo_path, password, "restore-size")
+        if raw or st:
+            lines = [f"Repository: {self._repo_name()}", f"Path: {self.current_repo_path}", "",
+                     f"Snapshots: {(raw or st).get('snapshots_count', 0)}"]
+            if raw:
+                stored = restic.format_size(raw.get("total_size", 0))
+                before = raw.get("total_uncompressed_size")
+                extra = f" ({restic.format_size(before)} before compression)" if before and restic.format_size(before) != stored else ""
+                lines.append(f"Stored on disk: {stored}{extra}")
+            if st:
+                lines.append(f"All snapshots restored: {restic.format_size(st.get('total_size', 0))} "
+                             f"in {st.get('total_file_count', 0):,} files")
+                lines.append("  (every snapshot counted in full; shared data is stored only once)")
+            text = "\n".join(lines)
         else:
             text = "Failed to get stats."
         self._status("Stats loaded.")

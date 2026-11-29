@@ -263,6 +263,40 @@ def check_canary(gp, cfg: dict, machine: str, repo_path: str, password: str) -> 
         gp.notes.append(note)
 
 
+def canary_for_path(path: str, cfg: dict) -> dict | None:
+    """The canary settings of the policy that matches a snapshot path, or None."""
+    pol = match_policy(path, cfg["policies"])
+    return (pol or {}).get("canary") or None
+
+
+def _short_span(minutes: float) -> str:
+    if minutes < 120:
+        return f"{minutes:.0f}m" if minutes >= 10 else f"{minutes:.1f}m"
+    if minutes < 48 * 60:
+        return f"{minutes / 60:.1f}h"
+    return f"{minutes / 1440:.1f}d"
+
+
+def canary_display(ok: bool, out: str, snap, path: str, can: dict) -> tuple[str, str]:
+    """For the TUI: (short cell text, full status line) for one snapshot's canary lookup.
+    Uses the same rules as the prune job's check."""
+    fname = can.get("file", ".backup_canary")
+    if not ok:
+        return "Missing", f"canary {path.rstrip('/')}/{fname} missing from snapshot {snap.short_id}"
+    fails, warns, note = evaluate_canary(out, snap, path, parse_lag(can.get("max_lag", "15m")))
+    line = out.strip().splitlines()[0] if out.strip() else ""
+    lag_min = None
+    try:
+        lag_min = (snap.time - datetime.fromisoformat(line.split("|")[2].strip())).total_seconds() / 60
+    except (IndexError, ValueError):
+        pass
+    if fails:
+        cell = f"Stale {_short_span(lag_min)}" if "stale" in fails[0] and lag_min is not None else "Bad"
+        return cell, f"canary: {line}  ({fails[0]})"
+    cell = _short_span(max(lag_min or 0, 0)) + (" Host?" if warns else "")
+    return cell, f"canary: {line}  ({note}{'; ' + warns[0] if warns else ''})"
+
+
 def plan_repo(snaps: list, cfg: dict, now: datetime, machine: str = "") -> list[GroupPlan]:
     policies = cfg["policies"]
     keep_last = int(cfg.get("keep_last", 3))

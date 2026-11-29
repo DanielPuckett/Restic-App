@@ -391,6 +391,21 @@ check(pj.short_reason("only 2 of 4 runs reported a result; 2 died before finishi
       "summary: drill shortfall shortened")
 check(len(pj.short_reason("some brand new message nobody planned for at all, quite long")) == 40, "summary: unknown reasons truncated to 40")
 
+# TUI canary display (same rules as the job)
+can = pj.canary_for_path("/home", CFG)
+s0 = home[-1]
+check(can and pj.canary_for_path("/mnt/appdb/db-backup/wal", CFG) is None, "TUI: canary settings found for /home, none for DB paths")
+cell, line = pj.canary_display(True, canary_text(s0), s0, "/home", can)
+check(cell == "1.0m" and "canary ok" in line, f"TUI: good canary -> {cell!r}")
+cell, line = pj.canary_display(True, canary_text(s0, "stale"), s0, "/home", can)
+check(cell == "Stale 24.0h" and "stale" in line, f"TUI: day-old canary -> {cell!r}")
+cell, line = pj.canary_display(False, "Fatal: not found", s0, "/home", can)
+check(cell == "Missing" and "/home/.backup_canary missing" in line, f"TUI: missing -> {cell!r}")
+cell, line = pj.canary_display(True, canary_text(s0, "wronghost"), s0, "/home", can)
+check(cell == "1.0m Host?", f"TUI: host mismatch -> {cell!r}")
+cell, line = pj.canary_display(True, canary_text(s0, "wrongpath"), s0, "/home", can)
+check(cell == "Bad" and "not '/home'" in line, f"TUI: wrong path -> {cell!r}")
+
 print("\n----- sample report (truncated) -----")
 print("\n".join(last.splitlines()[:40]))
 
