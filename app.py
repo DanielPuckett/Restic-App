@@ -498,6 +498,7 @@ class ResticApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        self.main_screen = self.screen  # sizing and panning always act on this screen, not on dialogs
         setting = min_width_setting()
         self.min_width_auto = setting is None
         self.min_width = 1 if setting is None else setting  # auto: real value set by _fit_width()
@@ -510,7 +511,9 @@ class ResticApp(App):
             self._apply_min_width(self.min_width)
             if self.min_width_auto:
                 self.call_after_refresh(self._fit_width)
-                self.set_timer(0.3, self._fit_width)  # the key help line lays out its keys a moment after mount
+                # The key help line lays out its keys a moment after mount (longer on a slow machine)
+                for delay in (0.3, 1.0, 2.5):
+                    self.set_timer(delay, self._fit_width)
         table = self.query_one("#snapshot-table", DataTable)
         table.cursor_type = "row"
         table.add_column("✓", key="mark", width=3)
@@ -529,18 +532,22 @@ class ResticApp(App):
             self._status(f"Cleaned up {len(stale)} stale mount(s).")
 
     def _apply_min_width(self, width: int) -> None:
-        for w in (self.query_one("#top-bar"), self.query_one("#snapshot-table"),
-                  self.query_one("#status-bar"), self.query_one(Footer)):
+        main = self.main_screen
+        for w in (main.query_one("#top-bar"), main.query_one("#snapshot-table"),
+                  main.query_one("#status-bar"), main.query_one(Footer)):
             w.styles.min_width = width
 
     def _fit_width(self) -> None:
         """Auto width: the widest of the top bar's controls, the snapshot list and the key help line."""
-        if not getattr(self, "min_width_auto", False):
-            return
-        top = self.query_one("#top-bar")
+        if not getattr(self, "min_width_auto", False) or self.screen is not self.main_screen:
+            return  # only measure while the main screen is showing (a dialog or Browse may be open)
+        main = self.main_screen
+        top = main.query_one("#top-bar")
         top_w = sum(c.outer_size.width for c in top.children if c.display) + top.styles.padding.left + top.styles.padding.right
-        foot_w = sum(c.outer_size.width for c in self.query_one(Footer).children)
-        table_w = self.query_one("#snapshot-table").virtual_size.width
+        foot_w = sum(c.outer_size.width for c in main.query_one(Footer).children)
+        table = main.query_one("#snapshot-table")
+        # + room for the list's own vertical scrollbar, so a long list doesn't add a horizontal one
+        table_w = table.virtual_size.width + table.styles.scrollbar_size_vertical
         # Grow only: the key help line changes with focus and is rebuilt while focus moves, so a
         # measurement taken mid-redraw can be too small. Never shrink below what was needed before.
         new = max(self.min_width, top_w, foot_w, table_w, 40)
@@ -551,10 +558,14 @@ class ResticApp(App):
     def pan(self, direction: int) -> bool:
         """Scroll the main screen sideways by PAN_STEP columns. False if there is nothing to pan."""
         scr = self.screen
-        if not getattr(self, "min_width", 0) or scr.max_scroll_x <= 0:
+        if scr is not getattr(self, "main_screen", None) or not getattr(self, "min_width", 0) or scr.max_scroll_x <= 0:
             return False
         scr.scroll_to(x=max(0, min(scr.max_scroll_x, scr.scroll_x + direction * PAN_STEP)), animate=False)
         return True
+
+    def on_descendant_focus(self, event) -> None:
+        # The key help line is rebuilt for the newly focused control; measure again once it has been
+        self.call_after_refresh(self._fit_width)
 
     def action_pan_left(self) -> None:
         self.pan(-1)
@@ -723,7 +734,7 @@ class ResticApp(App):
     def _start_canary(self, row: int) -> None:
         if self._canary_busy_row is not None or not (0 <= row < len(self.snapshots)):
             return
-        table = self.query_one("#snapshot-table", DataTable)
+        table = self.main_screen.query_one("#snapshot-table", DataTable)
         try:
             sid = table.coordinate_to_cell_key((row, 0))[0].value
         except Exception:
@@ -759,11 +770,11 @@ class ResticApp(App):
         finally:
             self._canary_busy_row = None
             if key[0] != self.current_repo_path:  # repo changed mid-lookup: check the new list's highlighted row
-                self._start_canary(self.query_one("#snapshot-table", DataTable).cursor_coordinate.row)
+                self._start_canary(self.main_screen.query_one("#snapshot-table", DataTable).cursor_coordinate.row)
 
     def _show_canary(self, snap, cell: str, line: str) -> None:
         try:
-            self.query_one("#snapshot-table", DataTable).update_cell(snap.short_id, "canary", cell)
+            self.main_screen.query_one("#snapshot-table", DataTable).update_cell(snap.short_id, "canary", cell)
         except Exception:
             pass  # row no longer in the table (reloaded or filtered)
         self._status(f"{snap.short_id} {snap.paths[0] if snap.paths else ''}: {line}")
