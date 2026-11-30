@@ -145,6 +145,8 @@ Container runs as root (required for accessing repos owned by different `bu_*` u
 | `i` | Show repo stats: stored on disk, and the total of all snapshots |
 | `q` | Quit |
 
+**Small screens.** On a terminal narrower than the screen's content, the main screen pans sideways instead of cutting off controls: Left/Right (or Ctrl+Left/Right) move 10 columns per press, from any control except the date fields, which keep the arrows for the text cursor. The top bar, the list, the status line and the key help line all pan together. A wide terminal looks the same as before. `TUI_MIN_WIDTH` sets the width: unset or `auto` fits the widest of the top bar, the list and the key help line (about 125 columns); a number fixes it; `0` turns panning off. Set it in the shell that runs `docker compose`; the compose file passes it into the container.
+
 **Canary column.** When a row is highlighted (on load, click, or up/down), the TUI reads that snapshot's `.backup_canary` with `restic dump --no-lock` and shows how long before the snapshot it was written: `0.1m`, `Stale 24.0h`, `Missing`, `Bad` (wrong path or unreadable), `1.0m Host?` (host differs), or `–` for paths with no canary configured. The full line is in the status bar. Rules and settings come from the `canary:` entry of the matching policy in the `prune:` config, so the TUI agrees with the morning report. While a lookup runs, row changes are ignored; results are cached until the TUI exits; moving down with `m` skips the lookup. A lookup takes from under a second on a small repo to a little longer on a large one.
 
 ### Browse screen

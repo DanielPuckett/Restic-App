@@ -41,6 +41,7 @@ services:
       - /home/user/.ssh:/home/user/.ssh:ro
     environment:
       - TERM=xterm-256color
+      - TUI_MIN_WIDTH              # passed through from the shell if set (0 = no panning)
 EOF
 
 echo "Building Docker image..."

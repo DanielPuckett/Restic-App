@@ -1,5 +1,8 @@
 """Restic Backup Manager TUI."""
+from __future__ import annotations
+
 import asyncio
+import os
 import subprocess
 import yaml
 from datetime import datetime, timedelta, timezone
@@ -17,6 +20,34 @@ import restic_wrapper as restic
 import prune_job
 
 CONFIG_PATH = Path("/mnt/restic_tui/config.yaml")
+PAN_STEP = 10  # columns per Left/Right press when panning
+
+
+def min_width_setting() -> int | None:
+    """TUI_MIN_WIDTH: the main screen is never narrower than this; a narrower terminal pans
+    sideways instead (Left/Right, Ctrl+Left/Right). Unset or 'auto' = as wide as the widest of
+    the top bar, the snapshot list and the key help line. A number = that width. 0 = off.
+    Returns None for auto."""
+    raw = os.environ.get("TUI_MIN_WIDTH", "auto").strip().lower()
+    if raw in ("", "auto"):
+        return None
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return None
+
+
+class SnapshotTable(DataTable):
+    """Row-cursor table. Left/Right pan the screen when it is wider than the terminal;
+    otherwise they keep DataTable's behaviour (scroll the table's own columns)."""
+
+    def action_cursor_left(self) -> None:
+        if not self.app.pan(-1):
+            super().action_cursor_left()
+
+    def action_cursor_right(self) -> None:
+        if not self.app.pan(1):
+            super().action_cursor_right()
 
 
 def load_config() -> dict:
@@ -403,12 +434,15 @@ class ResticApp(App):
     #top-bar Button { margin-left: 1; }
     #snapshot-table { height: 1fr; }
     #status-bar { height: 1; padding: 0 1; }
-    #confirm-dialog { width: 60; height: 12; border: thick $accent; padding: 1 2; align: center middle; }
+    #confirm-dialog { width: 60; max-width: 100%; height: 12; max-height: 100%; overflow-y: auto; border: thick $accent; padding: 1 2; align: center middle; }
     #confirm-buttons { height: 3; align: center middle; }
-    #output-dialog { width: 80%; height: 80%; border: thick $accent; padding: 1 2; }
+    #confirm-buttons Button { min-width: 8; margin: 0 1; }
+    #output-dialog { width: 80%; min-width: 40; max-width: 100%; height: 80%; border: thick $accent; padding: 1 2; }
     #output-body { height: 1fr; }
-    #re-dialog { width: 70; height: 26; border: thick $accent; padding: 1 2; align: center middle; }
+    #re-dialog { width: 70; max-width: 100%; height: 26; max-height: 100%; overflow-y: auto; border: thick $accent; padding: 1 2; align: center middle; }
     #re-buttons { height: 3; align: center middle; }
+    #re-title { width: 100%; height: auto; }
+    #re-buttons Button { min-width: 8; margin: 0 1 0 0; }
     #detail-screen { width: 100%; height: 100%; }
     #detail-tree { height: 1fr; }
     """
@@ -424,6 +458,11 @@ class ResticApp(App):
         Binding("u", "unmark_all", "Unmark All"),
         Binding("s", "toggle_sort", "Sort ↑↓"),
         Binding("i", "show_stats", "Stats"),
+        Binding("ctrl+left", "pan_left", "Pan left", show=False),
+        Binding("ctrl+right", "pan_right", "Pan right", show=False),
+        # Plain Left/Right pan too, unless the focused control uses them (the date fields do)
+        Binding("left", "pan_left", "Pan left", show=False),
+        Binding("right", "pan_right", "Pan right", show=False),
     ]
 
     def __init__(self) -> None:
@@ -454,11 +493,24 @@ class ResticApp(App):
             yield Input(placeholder="From YYYY-MM-DD", id="date-from")
             yield Input(placeholder="To YYYY-MM-DD", id="date-to")
             yield Button("Load", id="load-btn")
-        yield DataTable(id="snapshot-table")
+        yield SnapshotTable(id="snapshot-table")
         yield Label("Ready. Select a machine and press Load.", id="status-bar")
         yield Footer()
 
     def on_mount(self) -> None:
+        setting = min_width_setting()
+        self.min_width_auto = setting is None
+        self.min_width = 1 if setting is None else setting  # auto: real value set by _fit_width()
+        if self.min_width:
+            self.screen.styles.overflow_x = "auto"
+            # The status line follows the screen width (long text is cut off rather than widening the screen)
+            self.query_one("#status-bar").styles.width = "100%"
+            # Unpin the key help line so it pans with the rest of the screen
+            self.query_one(Footer).styles.dock = "none"
+            self._apply_min_width(self.min_width)
+            if self.min_width_auto:
+                self.call_after_refresh(self._fit_width)
+                self.set_timer(0.3, self._fit_width)  # the key help line lays out its keys a moment after mount
         table = self.query_one("#snapshot-table", DataTable)
         table.cursor_type = "row"
         table.add_column("✓", key="mark", width=3)
@@ -475,6 +527,40 @@ class ResticApp(App):
         stale = restic.cleanup_stale_mounts()
         if stale:
             self._status(f"Cleaned up {len(stale)} stale mount(s).")
+
+    def _apply_min_width(self, width: int) -> None:
+        for w in (self.query_one("#top-bar"), self.query_one("#snapshot-table"),
+                  self.query_one("#status-bar"), self.query_one(Footer)):
+            w.styles.min_width = width
+
+    def _fit_width(self) -> None:
+        """Auto width: the widest of the top bar's controls, the snapshot list and the key help line."""
+        if not getattr(self, "min_width_auto", False):
+            return
+        top = self.query_one("#top-bar")
+        top_w = sum(c.outer_size.width for c in top.children if c.display) + top.styles.padding.left + top.styles.padding.right
+        foot_w = sum(c.outer_size.width for c in self.query_one(Footer).children)
+        table_w = self.query_one("#snapshot-table").virtual_size.width
+        # Grow only: the key help line changes with focus and is rebuilt while focus moves, so a
+        # measurement taken mid-redraw can be too small. Never shrink below what was needed before.
+        new = max(self.min_width, top_w, foot_w, table_w, 40)
+        if new != self.min_width:
+            self.min_width = new
+            self._apply_min_width(new)
+
+    def pan(self, direction: int) -> bool:
+        """Scroll the main screen sideways by PAN_STEP columns. False if there is nothing to pan."""
+        scr = self.screen
+        if not getattr(self, "min_width", 0) or scr.max_scroll_x <= 0:
+            return False
+        scr.scroll_to(x=max(0, min(scr.max_scroll_x, scr.scroll_x + direction * PAN_STEP)), animate=False)
+        return True
+
+    def action_pan_left(self) -> None:
+        self.pan(-1)
+
+    def action_pan_right(self) -> None:
+        self.pan(1)
 
     def _status(self, msg: str) -> None:
         try:
@@ -509,6 +595,7 @@ class ResticApp(App):
         else:
             self._status(f"No repos found under {machine.repo_path}: {restic.explain_no_repos(machine.repo_path)}")
         repo_select.display = len(repos) > 1
+        self.call_after_refresh(self._fit_width)
 
     def action_load_snapshots(self) -> None:
         self._do_load()
@@ -600,6 +687,7 @@ class ResticApp(App):
             )
         if self.snapshots:
             self._start_canary(0)
+        self.call_after_refresh(self._fit_width)
 
     def action_toggle_mark(self) -> None:
         table = self.query_one("#snapshot-table", DataTable)
