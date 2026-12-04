@@ -199,25 +199,81 @@ class PushRestoreScreen(ModalScreen):
             yield Label(f"Push restore to {self.machine.name}", id="output-title")
             yield TextArea("", read_only=True, id="push-log")
             with Horizontal(id="re-buttons"):
+                yield Button("Trust key", variant="warning", id="trust")
+                yield Button("Continue", variant="primary", id="continue")
                 yield Button("Proceed", variant="warning", id="proceed", disabled=True)
-                yield Button("Cancel & Unmount", id="cancel-push")
+                yield Button("Cancel", id="cancel-push")
                 yield Button("Close", id="close-push", disabled=True)
 
     def on_mount(self) -> None:
-        self.run_worker(self._mount_and_check())
+        self.query_one("#trust", Button).display = False
+        self.query_one("#continue", Button).display = False
+        self.host = restic._push_target(self.machine)[1] or self.machine.name
+        self.key = self.app.cfg.get("push_restore_key", "")
+        self.host_status: dict = {}
+        self.run_worker(self._check_host())
+
+    def _show(self, button_id: str, on: bool) -> None:
+        self.query_one(f"#{button_id}", Button).display = on
+
+    def _fail(self, msg: str) -> None:
+        self._log(f"ERROR: {msg}")
+        self.query_one("#close-push", Button).disabled = False
+
+    # Step 1: the target's host key must match the saved one, or be trusted now
+    async def _check_host(self) -> None:
+        if not self.key:
+            return self._fail("push_restore_key is not set in config.yaml")
+        if not (os.path.exists(self.key) and os.path.exists(self.key + ".pub")):
+            return self._fail(f"restore key not found: {self.key} (and {self.key}.pub)")
+        if not restic.check_sshfs_installed():
+            return self._fail("sshfs is not installed in the container")
+        self._log(f"⏳ Checking the host key of {self.host}...")
+        st = await asyncio.to_thread(restic.host_key_status, self.machine)
+        self.host_status = st
+        if st["state"] == "error":
+            return self._fail(st["error"])
+        if st["state"] == "known":
+            self._log("✓ Host key matches the saved one.")
+            return await self._check_key()
+        if st["state"] == "new":
+            self._log(f"New host: no saved host key for {self.host}. It presents:")
+        else:
+            self._log(f"⚠ HOST KEY CHANGED for {self.host}. Expected if the machine was rebuilt; otherwise stop.")
+            self._log("  Saved:")
+            for f in st["saved_fingerprints"]:
+                self._log(f"    {f}")
+            self._log("  Now presents:")
+        for f in st["fingerprints"]:
+            self._log(f"    {f}")
+        self._log(f"  Compare on {self.host}'s console: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+        self._log("  Tap [Trust key] to save it and continue, or [Cancel].")
+        self._show("trust", True)
+
+    # Step 2: the restore key must be installed on the target
+    async def _check_key(self) -> None:
+        self._show("continue", False)
+        self._log(f"⏳ Testing the restore key on {self.host}...")
+        ok, err = await asyncio.to_thread(restic.push_key_works, self.machine, self.key)
+        if ok:
+            self._log("✓ Restore key accepted.")
+            return await self._mount_and_check()
+        self._log(f"Missing key at {self.host}: install the key at {self.key}.pub into "
+                  f"{self.host}:/root/.ssh/authorized_keys, then tap [Continue], or [Cancel].")
+        self._show("continue", True)
+
+    def _remind(self) -> None:
+        self._log(f"Reminder: remove the restore key from {self.host}:/root/.ssh/authorized_keys "
+                  f"(the line ending in the key's comment, e.g. restic-tui-push-restore).")
 
     def _log(self, msg: str) -> None:
         ta = self.query_one("#push-log", TextArea)
         ta.insert(msg + "\n")
 
+    # Step 3: mount and look at the target folder
     async def _mount_and_check(self) -> None:
-        if not restic.check_sshfs_installed():
-            self._log("ERROR: sshfs is not installed. Install with: apt-get install sshfs")
-            self.query_one("#close-push", Button).disabled = False
-            return
-
         self._log(f"⏳ Mounting {self.machine.name}:{self.REMOTE_PATH}...")
-        ok, msg = await asyncio.to_thread(restic.sshfs_mount, self.machine, self.REMOTE_PATH)
+        ok, msg = await asyncio.to_thread(restic.sshfs_mount, self.machine, self.REMOTE_PATH, self.key)
         if not ok:
             self._log(f"ERROR: {msg}")
             self.query_one("#close-push", Button).disabled = False
@@ -229,10 +285,10 @@ class PushRestoreScreen(ModalScreen):
         if has_files:
             self._log(f"⚠ Target {self.REMOTE_PATH} on {self.machine.name} has existing files.")
             self._log(f"  Overwrite policy: {self.overwrite}")
-            self._log("  Press [Proceed] to restore or [Cancel & Unmount] to abort.")
+            self._log("  Press [Proceed] to restore or [Cancel] to abort (unmounts).")
         else:
             self._log("✓ Target is empty.")
-            self._log("  Press [Proceed] to restore or [Cancel & Unmount] to abort.")
+            self._log("  Press [Proceed] to restore or [Cancel] to abort (unmounts).")
 
         self.query_one("#proceed", Button).disabled = False
 
@@ -261,6 +317,7 @@ class PushRestoreScreen(ModalScreen):
         self._log(f"⏳ Unmounting {self.machine.name}...")
         umsg = await asyncio.to_thread(restic.sshfs_unmount, self.machine.name)
         self._log(f"✓ {umsg}")
+        self._remind()
         self._log("\nDone.")
         # Write full log to file
         ta = self.query_one("#push-log", TextArea)
@@ -273,6 +330,7 @@ class PushRestoreScreen(ModalScreen):
         self._log(f"⏳ Unmounting {self.machine.name}...")
         umsg = await asyncio.to_thread(restic.sshfs_unmount, self.machine.name)
         self._log(f"✓ {umsg}")
+        self._remind()
         self._log("Cancelled.")
         ta = self.query_one("#push-log", TextArea)
         Path("/mnt/restic_tui/last_output.log").write_text(ta.text)
@@ -281,11 +339,20 @@ class PushRestoreScreen(ModalScreen):
         self.query_one("#close-push", Button).disabled = False
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "proceed":
+        if event.button.id == "trust":
+            self._show("trust", False)
+            restic.trust_host(self.host_status)
+            self._log(f"✓ Host key for {self.host} saved.")
+            self.run_worker(self._check_key())
+        elif event.button.id == "continue":
+            self.run_worker(self._check_key())
+        elif event.button.id == "proceed":
             self.query_one("#proceed", Button).disabled = True
             self.query_one("#cancel-push", Button).disabled = True
             self.run_worker(self._do_restore())
         elif event.button.id == "cancel-push":
+            self._show("trust", False)
+            self._show("continue", False)
             self.query_one("#proceed", Button).disabled = True
             self.query_one("#cancel-push", Button).disabled = True
             self.run_worker(self._do_cancel())
@@ -437,7 +504,7 @@ class ResticApp(App):
     #confirm-dialog { width: 60; max-width: 100%; height: 12; max-height: 100%; overflow-y: auto; border: thick $accent; padding: 1 2; align: center middle; }
     #confirm-buttons { height: 3; align: center middle; }
     #confirm-buttons Button { min-width: 8; margin: 0 1; }
-    #output-dialog { width: 80%; min-width: 40; max-width: 100%; height: 80%; border: thick $accent; padding: 1 2; }
+    #output-dialog { width: 80%; min-width: 46; max-width: 100%; height: 80%; border: thick $accent; padding: 1 2; }
     #output-body { height: 1fr; }
     #re-dialog { width: 70; max-width: 100%; height: 26; max-height: 100%; overflow-y: auto; border: thick $accent; padding: 1 2; align: center middle; }
     #re-buttons { height: 3; align: center middle; }

@@ -11,6 +11,13 @@ restore_dir: /mnt/restic_tui/restores
 # Delete batch size
 delete_batch_size: 50
 
+# Push-to-client restores use their own key, never the backup key. Create it once on the backup server:
+#   ssh-keygen -t ed25519 -f ~/.ssh/id_push_restore -C restic-tui-push-restore -N ""
+# Install the .pub line on a target only while restoring; suggested prefix (SFTP only, from the backup server):
+#   restrict,from="<backup server>",command="/usr/lib/openssh/sftp-server" ssh-ed25519 AAAA... restic-tui-push-restore
+# Host keys of push targets are kept in /mnt/restic_tui/push_known_hosts (the TUI asks before trusting one).
+push_restore_key: /home/user/.ssh/id_push_restore
+
 # ── Scheduled prune (prune_job.py) ── see PRUNE_SPEC.md
 prune:
   report_dir: /mnt/restic_tui/prune_reports

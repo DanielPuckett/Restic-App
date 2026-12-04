@@ -168,13 +168,12 @@ Container runs as root (required for accessing repos owned by different `bu_*` u
 
 ## Push-to-Client Restore Flow
 
-1. Mounts remote machine via SSHFS at `/mnt/restic.restore`
-2. Checks for existing files in target directory
-3. If files exist: shows warning, waits for user confirmation
-4. Verifies mount is still active before restoring
-5. Runs restic restore with selected overwrite policy
-6. Unmounts remote filesystem
-7. Writes full log to `last_output.log`
+Push restores use a dedicated key (`push_restore_key` in `config.yaml`), never the backup key, and connect with strict host-key checking against their own known-hosts file (`/mnt/restic_tui/push_known_hosts`).
+
+1. **Host key.** If the target is new or its host key changed (for example after a rebuild), the screen shows the fingerprint(s) and waits for **Trust key** or **Cancel**. Compare with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the target's console.
+2. **Restore key.** If the key isn't installed on the target, the screen says where the `.pub` file is and to add it to the target's `/root/.ssh/authorized_keys`, then waits for **Continue** (test again) or **Cancel**. Install it only for the restore; suggested prefix: `restrict,from="<backup server>",command="/usr/lib/openssh/sftp-server"`.
+3. Creates `/mnt/restic.restore` on the target over SFTP, mounts it via SSHFS, checks for existing files and waits for **Proceed**.
+4. Runs restic restore with the selected overwrite policy, unmounts, reminds you to remove the key from the target, and writes the full log to `last_output.log`.
 
 Stale SSHFS mounts from previous runs are automatically cleaned up on app startup.
 

@@ -363,47 +363,106 @@ def parse_ssh_string(ssh_cmd: str) -> tuple[str | None, str | None, str | None]:
     return user_host, identity_file, port
 
 
-def sshfs_mount(machine: Machine, remote_path: str) -> tuple[bool, str]:
-    """Mount a remote path via SSHFS. Returns (success, message)."""
-    user_host, identity_file, port = parse_ssh_string(machine.ssh_cmd)
+PUSH_KNOWN_HOSTS = "/mnt/restic_tui/push_known_hosts"
+
+
+def _push_target(machine: Machine) -> tuple[str | None, str, str]:
+    """(user@host, host, port) for push restores, from the clients-file SSH line."""
+    user_host, _identity, port = parse_ssh_string(machine.ssh_cmd)
+    if not user_host:
+        return None, "", ""
+    return user_host, user_host.split("@")[-1], port or "22"
+
+
+def _ssh_opts(key: str, known_hosts: str) -> list[str]:
+    """Options for push-restore connections: only the restore key, strict host keys from our own file."""
+    return ["-o", f"IdentityFile={key}", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+            "-o", "ConnectTimeout=15"]
+
+
+def host_key_status(machine: Machine, known_hosts: str = PUSH_KNOWN_HOSTS) -> dict:
+    """Compare the target's current host keys with the saved ones.
+    Returns {'state': 'known'|'new'|'changed'|'error', 'scanned': [...lines], 'fingerprints': [...],
+    'saved_fingerprints': [...], 'error': str}."""
+    user_host, host, port = _push_target(machine)
+    if not user_host:
+        return {"state": "error", "error": "could not parse user@host from the clients file"}
+    r = subprocess.run(["ssh-keyscan", "-T", "10", "-p", port, host], capture_output=True, text=True, timeout=30)
+    scanned = [l for l in r.stdout.splitlines() if l.strip() and not l.startswith("#")]
+    if not scanned:
+        return {"state": "error", "error": f"no host key from {host}:{port} ({(r.stderr or '').strip()[-200:]})"}
+
+    def fps(lines: list[str]) -> list[str]:
+        if not lines:
+            return []
+        f = subprocess.run(["ssh-keygen", "-lf", "-"], input="\n".join(lines) + "\n", capture_output=True, text=True)
+        return [l.strip() for l in f.stdout.splitlines() if l.strip()]
+
+    spec = host if port == "22" else f"[{host}]:{port}"
+    saved = []
+    if os.path.exists(known_hosts):
+        f = subprocess.run(["ssh-keygen", "-F", spec, "-f", known_hosts], capture_output=True, text=True)
+        saved = [l for l in f.stdout.splitlines() if l.strip() and not l.startswith("#")]
+    key_of = lambda line: tuple(line.split()[1:3])  # (type, base64)
+    if not saved:
+        state = "new"
+    elif {key_of(l) for l in saved} & {key_of(l) for l in scanned}:
+        state = "known"
+    else:
+        state = "changed"
+    return {"state": state, "scanned": scanned, "fingerprints": fps(scanned),
+            "saved_fingerprints": fps(saved), "spec": spec, "error": ""}
+
+
+def trust_host(status: dict, known_hosts: str = PUSH_KNOWN_HOSTS) -> None:
+    """Save the scanned host keys (replacing any old ones for that host)."""
+    if os.path.exists(known_hosts):
+        subprocess.run(["ssh-keygen", "-R", status["spec"], "-f", known_hosts], capture_output=True)
+        try:
+            os.remove(known_hosts + ".old")
+        except OSError:
+            pass
+    with open(known_hosts, "a") as f:
+        f.write("\n".join(status["scanned"]) + "\n")
+
+
+def _sftp_batch(machine: Machine, key: str, commands: str, known_hosts: str) -> subprocess.CompletedProcess:
+    user_host, _host, port = _push_target(machine)
+    return subprocess.run(["sftp", "-b", "-", "-P", port, *_ssh_opts(key, known_hosts), user_host],
+                          input=commands, capture_output=True, text=True, timeout=30)
+
+
+def push_key_works(machine: Machine, key: str, known_hosts: str = PUSH_KNOWN_HOSTS) -> tuple[bool, str]:
+    """True if the restore key is installed on the target (an SFTP 'pwd' succeeds)."""
+    r = _sftp_batch(machine, key, "pwd\n", known_hosts)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def sshfs_mount(machine: Machine, remote_path: str, key: str, known_hosts: str = PUSH_KNOWN_HOSTS) -> tuple[bool, str]:
+    """Mount a remote path via SSHFS with the push-restore key. Returns (success, mount path or message)."""
+    user_host, _host, port = _push_target(machine)
     if not user_host:
         return False, "Could not parse user@host from SSH string"
 
     local_mount = f"{REMOTE_MOUNT_BASE}/{machine.name}"
     os.makedirs(local_mount, exist_ok=True)
 
-    # Check if already mounted
     r = subprocess.run(["mountpoint", "-q", local_mount])
     if r.returncode == 0:
-        return True, f"Already mounted at {local_mount}"
+        return True, local_mount
 
-    # Create remote directory via SSH
-    ssh_args = ["ssh"]
-    if port:
-        ssh_args.extend(["-p", port])
-    if identity_file:
-        ssh_args.extend(["-i", identity_file])
-    ssh_args.extend(["-o", "StrictHostKeyChecking=no", user_host, f"mkdir -p {remote_path}"])
-    r = subprocess.run(ssh_args, capture_output=True, text=True, timeout=30)
+    # Create the remote directory over SFTP (the restore key allows SFTP only); '-' ignores "already exists"
+    _sftp_batch(machine, key, f"-mkdir {remote_path}\n", known_hosts)
+
+    r = subprocess.run(["sshfs", "-p", port, *_ssh_opts(key, known_hosts), f"{user_host}:{remote_path}", local_mount],
+                       capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
-        return False, f"Failed to create remote dir: {r.stderr}"
+        return False, f"SSHFS mount failed: {r.stderr.strip()}"
 
-    # SSHFS mount
-    sshfs_args = ["sshfs"]
-    if port:
-        sshfs_args.extend(["-p", port])
-    if identity_file:
-        sshfs_args.extend(["-o", f"IdentityFile={identity_file}"])
-    sshfs_args.extend(["-o", "StrictHostKeyChecking=no", f"{user_host}:{remote_path}", local_mount])
-    r = subprocess.run(sshfs_args, capture_output=True, text=True, timeout=30)
-    if r.returncode != 0:
-        return False, f"SSHFS mount failed: {r.stderr}"
-
-    # Verify
     r = subprocess.run(["mountpoint", "-q", local_mount])
     if r.returncode != 0:
         return False, "Mount verification failed"
-
     return True, local_mount
 
 
